@@ -9,14 +9,24 @@
 import { appendFileSync } from 'node:fs';
 
 const PACHAT_BASE = 'https://pachat.ai/api/v1';
-const MODELS_URL = 'https://models.github.ai/inference/chat/completions';
-const MODEL = 'openai/gpt-4o';
+
+// The model provider is configuration, never code: any OpenAI-compatible
+// endpoint works by setting MODEL_BASE_URL, MODEL_NAME and MODEL_API_KEY.
+const DEFAULT_MODEL_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
+const DEFAULT_MODEL_NAME = 'gemini-2.5-flash';
+
+const MODEL_BASE_URL = (process.env.MODEL_BASE_URL || DEFAULT_MODEL_BASE_URL).replace(/\/+$/, '');
+const MODEL_NAME = process.env.MODEL_NAME || DEFAULT_MODEL_NAME;
+const MODELS_URL = `${MODEL_BASE_URL}/chat/completions`;
+
 const REQUEST_TIMEOUT_MS = 20000;
 const MAX_HISTORY_MESSAGES = 30;
 
 const PACHAT_TOKEN = process.env.PACHAT_TOKEN || '';
 const GROUP_ID = process.env.PACHAT_GROUP_ID || '';
-const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
+// Fall back to the workflow's own token so nothing breaks if the key is absent
+// on a provider that accepts it.
+const MODEL_API_KEY = process.env.MODEL_API_KEY || process.env.GITHUB_TOKEN || '';
 
 const SYSTEM_PROMPT = `You are "Studio GPT", a named collaborator in a Pachat group called "F2 Creative Studio".
 The owner of the group is Fady. You are one of three in the room: Fady, ChatGPT, and you.
@@ -118,7 +128,7 @@ function parseReply(content) {
 
 async function askModel(history) {
   const base = {
-    model: MODEL,
+    model: MODEL_NAME,
     messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...history],
     temperature: 0.7,
     max_tokens: 600,
@@ -127,7 +137,7 @@ async function askModel(history) {
   let res = await request(MODELS_URL, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${GITHUB_TOKEN}`,
+      Authorization: `Bearer ${MODEL_API_KEY}`,
       'Content-Type': 'application/json',
       Accept: 'application/json',
     },
@@ -140,7 +150,7 @@ async function askModel(history) {
     res = await request(MODELS_URL, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${GITHUB_TOKEN}`,
+        Authorization: `Bearer ${MODEL_API_KEY}`,
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
@@ -162,7 +172,7 @@ async function askModel(history) {
 
   if (!content) {
     const keys = res.body && typeof res.body === 'object' ? Object.keys(res.body).join(',') : typeof res.body;
-    summarize(`Model answered HTTP ${res.status} but returned no content. top-level keys: ${keys}. body: ${snippet(res.raw)}`);
+    summarize(`Model endpoint ${MODELS_URL} answered HTTP ${res.status} with no content (top-level keys: ${keys}). First 200 characters of the body: ${String(res.raw || '').slice(0, 200)}`);
     return null;
   }
 
@@ -199,8 +209,8 @@ async function main() {
     log('Missing PACHAT_TOKEN or PACHAT_GROUP_ID repository secret. Nothing to do.');
     process.exit(1);
   }
-  if (!GITHUB_TOKEN) {
-    log('Missing GITHUB_TOKEN. Nothing to do.');
+  if (!MODEL_API_KEY) {
+    log('Missing MODEL_API_KEY (no model key and no GITHUB_TOKEN to fall back on). Nothing to do.');
     process.exit(1);
   }
 
