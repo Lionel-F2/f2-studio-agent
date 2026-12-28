@@ -30,5 +30,8 @@ jobs:
         env:
           PACHAT_TOKEN: ${{ secrets.PACHAT_TOKEN }}
           PACHAT_GROUP_ID: ${{ secrets.PACHAT_GROUP_ID }}
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_BASE_URL: ${{ secrets.MODEL_BASE_URL }}
+          MODEL_NAME: ${{ secrets.MODEL_NAME }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node agent.mjs
