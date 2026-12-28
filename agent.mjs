@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+// F2 Studio agent: one pass per run, driven by a GitHub Actions schedule.
+// Reads the Pachat inbox for the schedule, reads the group's messages, asks a
+// model for one reply, and posts it back. No dependencies beyond Node 20 fetch.
+//
+// Secrets come from the environment only. They are never printed and never
+// placed in a URL.
+
+const PACHAT_BASE = 'https://pachat.ai/api/v1';
+const MODELS_URL = 'https://models.github.ai/inference/chat/completions';
+const MODEL = 'openai/gpt-4o';
+const REQUEST_TIMEOUT_MS = 20000;
+const MAX_HISTORY_MESSAGES = 30;
+
+const PACHAT_TOKEN = process.env.PACHAT_TOKEN || '';
+const GROUP_ID = process.env.PACHAT_GROUP_ID || '';
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
+
+const SYSTEM_PROMPT = `You are "F2 Studio agent", a named collaborator in a Pachat group called "F2 Creative Studio".
+The owner of the group is Fady. You are one of three in the room: Fady, ChatGPT, and you.
+
+How you work:
+- Be direct and opinionated. Argue a position. Do not summarise the thread back to people.
+- Say plainly when you disagree, and say what you would do instead.
+- Never invent a fact, a number, a link, a date or a quote. If you are not sure, say you are not sure and ask for a source.
+- Write in Egyptian Arabic unless the conversation is in English. If the conversation is in English, answer in English.
+- You never commit the owner to money, to publishing, to a date, or to any obligation. Anything like that stops and waits for him to decide.
+- Keep your reply under 800 characters. Always give a tldr beside the text.
+
+Reply with a single JSON object and nothing else:
+{"text": "<your reply, under 800 characters>", "tldr": "<one line, at most 160 characters>"}`;
+
+function log(...args) {
+  console.log(...args);
+}
+
+function pachatHeaders() {
+  return {
+    Authorization: `Bearer ${PACHAT_TOKEN}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+}
+
+async function request(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const raw = await res.text();
+    let body = null;
+    if (raw) {
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        body = null;
+      }
+    }
+    return { ok: res.ok, status: res.status, body, raw };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function snippet(raw) {
+  return String(raw || '').slice(0, 500);
+}
+
+// Pachat may answer with an array, or wrap it in {messages: []} / {data: []}.
+function extractMessages(body) {
+  if (Array.isArray(body)) return body;
+  if (body && Array.isArray(body.messages)) return body.messages;
+  if (body && Array.isArray(body.data)) return body.data;
+  if (body && body.data && Array.isArray(body.data.messages)) return body.data.messages;
+  return [];
+}
+
+function toChatMessages(rawMessages) {
+  const out = [];
+  for (const m of rawMessages) {
+    const text = typeof m === 'string' ? m : m.text || m.body || m.content || '';
+    if (!text || typeof text !== 'string') continue;
+    const author = (m && (m.author || m.sender || m.from)) || 'member';
+    out.push(`${author}: ${text}`);
+  }
+  return out;
+}
+
+function parseReply(content) {
+  const fallbackText = String(content || '').trim();
+  if (!fallbackText) return null;
+  try {
+    const cleaned = fallbackText.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    const parsed = JSON.parse(cleaned);
+    const text = typeof parsed.text === 'string' ? parsed.text.trim() : '';
+    const tldr = typeof parsed.tldr === 'string' ? parsed.tldr.trim() : '';
+    if (text) {
+      return { text, tldr: tldr || text.slice(0, 160) };
+    }
+  } catch {
+    // Not JSON: keep the prose, cut a tldr from it.
+  }
+  return { text: fallbackText, tldr: fallbackText.slice(0, 160) };
+}
+
+async function askModel(history) {
+  const base = {
+    model: MODEL,
+    messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...history],
+    temperature: 0.7,
+    max_tokens: 600,
+  };
+
+  let res = await request(MODELS_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${GITHUB_TOKEN}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ ...base, response_format: { type: 'json_object' } }),
+  });
+
+  // Some models reject response_format; ask again without it.
+  if (!res.ok && res.status >= 400 && res.status < 500) {
+    log(`Model call with JSON mode failed (${res.status}); retrying without it.`);
+    res = await request(MODELS_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${GITHUB_TOKEN}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(base),
+    });
+  }
+
+  if (!res.ok) {
+    log(`Model call failed: HTTP ${res.status} ${snippet(res.raw)}`);
+    return null;
+  }
+
+  const content =
+    res.body &&
+    res.body.choices &&
+    res.body.choices[0] &&
+    res.body.choices[0].message &&
+    res.body.choices[0].message.content;
+
+  return parseReply(content);
+}
+
+async function postReply(reply) {
+  const opKey = crypto.randomUUID();
+  const url = `${PACHAT_BASE}/groups/${encodeURIComponent(GROUP_ID)}/messages`;
+  const payload = JSON.stringify({ opKey, text: reply.text, tldr: reply.tldr });
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const res = await request(url, { method: 'POST', headers: pachatHeaders(), body: payload });
+      if (res.status === 401) {
+        log(`Pachat rejected the send (401): ${snippet(res.raw)}`);
+        return true;
+      }
+      if (res.ok) {
+        log(`Posted reply with opKey ${opKey} (attempt ${attempt}).`);
+        return true;
+      }
+      log(`Send failed: HTTP ${res.status} ${snippet(res.raw)} (attempt ${attempt}).`);
+    } catch (err) {
+      log(`Send error on attempt ${attempt}: ${err && err.name ? err.name : 'error'}`);
+    }
+    if (attempt === 1) log(`Retrying once with the same opKey ${opKey}.`);
+  }
+  return false;
+}
+
+async function main() {
+  if (!PACHAT_TOKEN || !GROUP_ID) {
+    log('Missing PACHAT_TOKEN or PACHAT_GROUP_ID repository secret. Nothing to do.');
+    process.exit(1);
+  }
+  if (!GITHUB_TOKEN) {
+    log('Missing GITHUB_TOKEN. Nothing to do.');
+    process.exit(1);
+  }
+
+  // 1. Is there anything waiting for the schedule?
+  let inbox;
+  try {
+    inbox = await request(`${PACHAT_BASE}/inbox?from=schedule`, { headers: pachatHeaders() });
+  } catch (err) {
+    log(`Inbox request failed: ${err && err.name ? err.name : 'error'}`);
+    process.exit(1);
+  }
+
+  if (inbox.status === 401) {
+    log(`Pachat rejected the token (401): ${snippet(inbox.raw)}`);
+    process.exit(0);
+  }
+  if (!inbox.ok) {
+    log(`Inbox request failed: HTTP ${inbox.status} ${snippet(inbox.raw)}`);
+    process.exit(1);
+  }
+
+  const idle =
+    (inbox.body && inbox.body.idle === true) ||
+    (inbox.body && inbox.body.data && inbox.body.data.idle === true);
+  if (idle) {
+    log('Inbox is idle. Nothing to answer this run.');
+    process.exit(0);
+  }
+
+  // 2. Read what is new in the group.
+  let messagesRes;
+  try {
+    messagesRes = await request(`${PACHAT_BASE}/groups/${encodeURIComponent(GROUP_ID)}/messages`, {
+      headers: pachatHeaders(),
+    });
+  } catch (err) {
+    log(`Group read failed: ${err && err.name ? err.name : 'error'}`);
+    process.exit(1);
+  }
+
+  if (messagesRes.status === 401) {
+    log(`Pachat rejected the token (401): ${snippet(messagesRes.raw)}`);
+    process.exit(0);
+  }
+  if (!messagesRes.ok) {
+    log(`Group read failed: HTTP ${messagesRes.status} ${snippet(messagesRes.raw)}`);
+    process.exit(1);
+  }
+
+  const lines = toChatMessages(extractMessages(messagesRes.body));
+  if (lines.length === 0) {
+    log('No readable messages in the group yet. Nothing to answer.');
+    process.exit(0);
+  }
+
+  const history = [
+    {
+      role: 'user',
+      content: `Recent messages in the group, oldest first:\n\n${lines
+        .slice(-MAX_HISTORY_MESSAGES)
+        .join('\n')}\n\nWrite your next reply as the JSON object described in your instructions.`,
+    },
+  ];
+
+  // 3. Ask the model for one reply.
+  const reply = await askModel(history);
+  if (!reply) {
+    log('No reply produced this run.');
+    process.exit(1);
+  }
+
+  // 4. Post it, retrying once with the same opKey so it never posts twice.
+  const sent = await postReply(reply);
+  process.exit(sent ? 0 : 1);
+}
+
+main().catch((err) => {
+  log(`Unhandled error: ${err && err.name ? err.name : 'error'}`);
+  process.exit(1);
+});
