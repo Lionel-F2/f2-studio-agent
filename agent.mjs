@@ -12,8 +12,8 @@ const PACHAT_BASE = 'https://pachat.ai/api/v1';
 
 // The model provider is configuration, never code: any OpenAI-compatible
 // endpoint works by setting MODEL_BASE_URL, MODEL_NAME and MODEL_API_KEY.
-const DEFAULT_MODEL_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
-const DEFAULT_MODEL_NAME = 'gemini-2.5-flash';
+const DEFAULT_MODEL_BASE_URL = 'https://api.openai.com/v1';
+const DEFAULT_MODEL_NAME = 'gpt-4o-mini';
 
 const MODEL_BASE_URL = (process.env.MODEL_BASE_URL || DEFAULT_MODEL_BASE_URL).replace(/\/+$/, '');
 const MODEL_NAME = process.env.MODEL_NAME || DEFAULT_MODEL_NAME;
@@ -24,9 +24,7 @@ const MAX_HISTORY_MESSAGES = 30;
 
 const PACHAT_TOKEN = process.env.PACHAT_TOKEN || '';
 const GROUP_ID = process.env.PACHAT_GROUP_ID || '';
-// Fall back to the workflow's own token so nothing breaks if the key is absent
-// on a provider that accepts it.
-const MODEL_API_KEY = process.env.MODEL_API_KEY || process.env.GITHUB_TOKEN || '';
+const MODEL_API_KEY = process.env.MODEL_API_KEY || '';
 
 const SYSTEM_PROMPT = `You are "Studio GPT", a named collaborator in a Pachat group called "F2 Creative Studio".
 The owner of the group is Fady. You are one of three in the room: Fady, ChatGPT, and you.
@@ -210,7 +208,7 @@ async function main() {
     process.exit(1);
   }
   if (!MODEL_API_KEY) {
-    log('Missing MODEL_API_KEY (no model key and no GITHUB_TOKEN to fall back on). Nothing to do.');
+    log('Missing MODEL_API_KEY. Nothing to do.');
     process.exit(1);
   }
 
