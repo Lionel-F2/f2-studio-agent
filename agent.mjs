@@ -16,7 +16,7 @@ const PACHAT_TOKEN = process.env.PACHAT_TOKEN || '';
 const GROUP_ID = process.env.PACHAT_GROUP_ID || '';
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || '';
 
-const SYSTEM_PROMPT = `You are "F2 Studio agent", a named collaborator in a Pachat group called "F2 Creative Studio".
+const SYSTEM_PROMPT = `You are "Studio GPT", a named collaborator in a Pachat group called "F2 Creative Studio".
 The owner of the group is Fady. You are one of three in the room: Fady, ChatGPT, and you.
 
 How you work:
