@@ -160,6 +160,12 @@ async function askModel(history) {
     res.body.choices[0].message &&
     res.body.choices[0].message.content;
 
+  if (!content) {
+    const keys = res.body && typeof res.body === 'object' ? Object.keys(res.body).join(',') : typeof res.body;
+    summarize(`Model answered HTTP ${res.status} but returned no content. top-level keys: ${keys}. body: ${snippet(res.raw)}`);
+    return null;
+  }
+
   return parseReply(content);
 }
 
