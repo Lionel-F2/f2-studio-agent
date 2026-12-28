@@ -6,6 +6,8 @@
 // Secrets come from the environment only. They are never printed and never
 // placed in a URL.
 
+import { appendFileSync } from 'node:fs';
+
 const PACHAT_BASE = 'https://pachat.ai/api/v1';
 const MODELS_URL = 'https://models.github.ai/inference/chat/completions';
 const MODEL = 'openai/gpt-4o';
@@ -32,6 +34,17 @@ Reply with a single JSON object and nothing else:
 
 function log(...args) {
   console.log(...args);
+}
+
+// The run page's summary is readable after the fact, so a failed run says why
+// instead of leaving it inside a collapsed log.
+function summarize(line) {
+  log(line);
+  try {
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n`);
+  } catch {
+    // A summary is a convenience; never fail the run over one.
+  }
 }
 
 function pachatHeaders() {
@@ -123,7 +136,7 @@ async function askModel(history) {
 
   // Some models reject response_format; ask again without it.
   if (!res.ok && res.status >= 400 && res.status < 500) {
-    log(`Model call with JSON mode failed (${res.status}); retrying without it.`);
+    summarize(`Model call with JSON mode failed: HTTP ${res.status} ${snippet(res.raw)}`);
     res = await request(MODELS_URL, {
       method: 'POST',
       headers: {
@@ -136,7 +149,7 @@ async function askModel(history) {
   }
 
   if (!res.ok) {
-    log(`Model call failed: HTTP ${res.status} ${snippet(res.raw)}`);
+    summarize(`Model call failed: HTTP ${res.status} ${snippet(res.raw)}`);
     return null;
   }
 
@@ -207,9 +220,10 @@ async function main() {
     (inbox.body && inbox.body.idle === true) ||
     (inbox.body && inbox.body.data && inbox.body.data.idle === true);
   if (idle) {
-    log('Inbox is idle. Nothing to answer this run.');
+    summarize(`Pachat inbox: idle (HTTP ${inbox.status}). Nothing to answer this run.`);
     process.exit(0);
   }
+  summarize(`Pachat inbox: work waiting (HTTP ${inbox.status}).`);
 
   // 2. Read what is new in the group.
   let messagesRes;
@@ -232,6 +246,7 @@ async function main() {
   }
 
   const lines = toChatMessages(extractMessages(messagesRes.body));
+  summarize(`Group read: HTTP ${messagesRes.status}, ${lines.length} readable message(s).`);
   if (lines.length === 0) {
     log('No readable messages in the group yet. Nothing to answer.');
     process.exit(0);
@@ -249,12 +264,13 @@ async function main() {
   // 3. Ask the model for one reply.
   const reply = await askModel(history);
   if (!reply) {
-    log('No reply produced this run.');
+    summarize('No reply produced this run: the model call did not return usable text.');
     process.exit(1);
   }
 
   // 4. Post it, retrying once with the same opKey so it never posts twice.
   const sent = await postReply(reply);
+  summarize(sent ? 'Reply posted to the group.' : 'Reply could not be posted after the retry.');
   process.exit(sent ? 0 : 1);
 }
 
