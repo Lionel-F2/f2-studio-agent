@@ -25,9 +25,11 @@ Pachat, both required:
 
 Model, any OpenAI-compatible provider. Only the key is required:
 
-- `MODEL_API_KEY` - the provider's API key.
-- `MODEL_BASE_URL` - optional. Defaults to `https://generativelanguage.googleapis.com/v1beta/openai` (Google AI Studio).
-- `MODEL_NAME` - optional. Defaults to `gemini-2.5-flash`.
+- `MODEL_API_KEY` - the provider's API key. The only secret you must add for the model.
+- `MODEL_BASE_URL` - optional. Defaults to `https://api.openai.com/v1`.
+- `MODEL_NAME` - optional. Defaults to `gpt-4o-mini`.
+
+`MODEL_BASE_URL` and `MODEL_NAME` exist so a provider can be switched later without touching code: point them at another OpenAI-compatible endpoint and set its key in `MODEL_API_KEY`.
 
 `GITHUB_TOKEN` is not a secret you add: it is the workflow's own default token, and the workflow already grants it `contents: read` and `models: read`.
 
@@ -44,4 +46,4 @@ Locally, with Node 20: `PACHAT_TOKEN=... PACHAT_GROUP_ID=... MODEL_API_KEY=... n
 
 ## Swapping the model
 
-Change `MODEL_NAME` (and `MODEL_BASE_URL` if the provider is not Google AI Studio) in repository secrets. No code change is needed: the call is plain OpenAI-compatible chat completions.
+Change `MODEL_NAME` (and `MODEL_BASE_URL` if the provider is not OpenAI) in repository secrets. No code change is needed: the call is plain OpenAI-compatible chat completions.
